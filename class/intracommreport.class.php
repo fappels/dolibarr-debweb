@@ -241,7 +241,7 @@ class IntracommReport
 		$period_end_of_month_day = cal_days_in_month(CAL_GREGORIAN, (int) $month, (int) $year);
 
 		$sql .= ", l.fk_product, l.qty
-				, p.weight, p.rowid as id_prod, p.customcode
+				, p.weight, p.weight_units, p.rowid as id_prod, p.customcode
 				, s.rowid as id_client, s.nom, s.zip, s.fk_pays, s.tva_intra
 				, c.code, cp.code as product_code
 				, ext.mode_transport
@@ -252,12 +252,20 @@ class IntracommReport
 				INNER JOIN ".MAIN_DB_PREFIX."societe s ON (s.rowid = f.fk_soc)
 				LEFT JOIN ".MAIN_DB_PREFIX."c_country c ON (c.rowid = s.fk_pays)
 				LEFT JOIN ".MAIN_DB_PREFIX."c_country cp ON (cp.rowid = p.fk_country)
-				WHERE f.fk_statut > 0
+				WHERE f.fk_statut IN (1, 2)
+				AND f.type IN (0, 1, 2)
 				AND l.product_type = ".($exporttype == "des" ? 1 : 0)."
 				AND f.entity = ".((int) $conf->entity)."
 				AND (s.fk_pays <> ".((int) $mysoc->country_id)." OR s.fk_pays IS NULL)
 				AND c.eec = 1
-				AND l.total_ht <> 0
+				AND l.total_ht <> 0";
+		// B2C (third party without intra-EU VAT number) is not an exempt intra-EU supply: never in DES nor in the
+		// fiscal "état récapitulatif TVA". Keep it only for EMEBI (statistical) if DEBWEB_INCLUDE_B2C is set.
+		if ($exporttype == 'des' || ($type == 'expedition' && !getDolGlobalInt('DEBWEB_INCLUDE_B2C'))) {
+			$sql .= " AND s.tva_intra IS NOT NULL AND TRIM(s.tva_intra) <> ''";
+		}
+		$sql .= "
+
 				AND f.datef BETWEEN '".$this->db->escape($period_reference)."-01' AND '".$this->db->escape($period_reference)."-".$period_end_of_month_day."'";
 
 		return $sql;
@@ -286,21 +294,20 @@ class IntracommReport
 		$cn8->addChild('CN8Code', $code_douane);
 		$item->addChild('MSConsDestCode', $res->code); // code iso pays client
 		$item->addChild('countryOfOriginCode', $res->product_code); // code iso pays d'origine produit
-		$item->addChild('netMass', (string) round($res->weight * $res->qty)); // Poids du produit
+		$item->addChild('netMass', (string) self::getNetMassKg($res)); // Poids net en kg
 		$item->addChild('quantityInSU', (string) $res->qty); // Quantité de produit dans la ligne
 		$item->addChild('invoicedAmount', (string) abs(round($res->total_ht))); // Montant total ht de la facture (entier attendu)
 		// $item->addChild('invoicedNumber', $res->refinvoice); // Numéro facture
-		if (!empty($res->tva_intra)) {
-			$item->addChild('partnerId', $res->tva_intra);
+		$isb2c = ($type == 'expedition' && self::normalizeVatNumber($res->tva_intra) === '');
+		if ($isb2c) {
+			$item->addChild('partnerId', 'QV999999999999'); // Unknown partner VAT id (private customer)
+		} elseif (!empty($res->tva_intra)) {
+			$item->addChild('partnerId', self::normalizeVatNumber($res->tva_intra));
 		}
-		if ($type == 'introduction') {
-			$item->addChild('statisticalProcedureCode', ($res->total_ht >= 0 ? '11' : '15'));
-		} else {
-			$item->addChild('statisticalProcedureCode', ($res->total_ht >= 0 ? '21' : '25'));
-		}
+		$item->addChild('statisticalProcedureCode', self::getProcedureCode($type, $res));
 		$nature_of_transaction = $item->addChild('NatureOfTransaction');
 		$nature_of_transaction->addChild('natureOfTransactionACode', '1');
-		$nature_of_transaction->addChild('natureOfTransactionBCode', '1');
+		$nature_of_transaction->addChild('natureOfTransactionBCode', ($isb2c ? '2' : '1')); // 2 = direct trade with private consumers
 		$item->addChild('modeOfTransportCode', $res->mode_transport);
 		if ($type == 'introduction') {
 			$item->addChild('regionCode', substr(getDolGlobalString('INTRACOMMREPORT_RECEIVE_REGION_CODE'), 0, 2));
@@ -322,7 +329,7 @@ class IntracommReport
 		$item = $declaration->addChild('ligne_des');
 		$item->addChild('numlin_des', (string) $i);
 		$item->addChild('valeur', (string) round($res->total_ht)); // Total amount excl. tax of the invoice (whole amount expected)
-		$item->addChild('partner_des', $res->tva_intra); // Represents the foreign customer's VAT number
+		$item->addChild('partner_des', self::normalizeVatNumber($res->tva_intra)); // Represents the foreign customer's VAT number
 	}
 
 	/**
@@ -381,6 +388,54 @@ class IntracommReport
 
 			$i++;
 		}
+	}
+
+	/**
+	 *	Normalize an intra-EU VAT number (remove spaces, dots, dashes; uppercase)
+	 *
+	 *	@param	string|null	$vat	VAT number
+	 *	@return	string				Normalized VAT number ('' if empty)
+	 */
+	public static function normalizeVatNumber($vat)
+	{
+		return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $vat));
+	}
+
+	/**
+	 *	Return the regime code (statisticalProcedureCode)
+	 *	introduction: 11 (acquisition) / 15 (credit note)
+	 *	expedition B2B: 21 (exempt intra-EU supply) / 25 (credit note)
+	 *	expedition B2C: 29 (not an exempt intra-EU supply, EMEBI only)
+	 *
+	 *	@param	string		$type	'introduction' or 'expedition'
+	 *	@param	stdClass	$res	SQL line
+	 *	@return	string
+	 */
+	public static function getProcedureCode($type, $res)
+	{
+		if ($type == 'introduction') {
+			return ($res->total_ht >= 0 ? '11' : '15');
+		}
+		if (self::normalizeVatNumber($res->tva_intra ?? '') === '') {
+			return '29';
+		}
+		return ($res->total_ht >= 0 ? '21' : '25');
+	}
+
+	/**
+	 *	Return net mass in kg (rounded, minimum 1 when there is a weight)
+	 *
+	 *	@param	stdClass	$res	SQL line (weight, weight_units, qty)
+	 *	@return	int
+	 */
+	public static function getNetMassKg($res)
+	{
+		$unit = (isset($res->weight_units) && is_numeric($res->weight_units)) ? (int) $res->weight_units : 0;
+		$kg = abs((float) $res->weight * (float) $res->qty) * pow(10, $unit);
+		if ($kg > 0 && $kg < 1) {
+			return 1;
+		}
+		return (int) round($kg);
 	}
 
 	/**

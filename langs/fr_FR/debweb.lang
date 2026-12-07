@@ -70,3 +70,6 @@ procedureCode = Régime
 #
 MyWidget = My widget
 MyWidgetDescription = My widget description
+
+DEBWEB_INCLUDE_B2C = Inclure les ventes aux particuliers (sans n° TVA) dans les expéditions
+DEBWEB_INCLUDE_B2C_Help = Uniquement si vous répondez à l'EMEBI (volet statistique). Les lignes sont alors déclarées en régime 29 avec l'identifiant QV999999999999. Laisser à Non pour le seul état récapitulatif TVA (régime 21).

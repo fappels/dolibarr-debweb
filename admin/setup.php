@@ -184,6 +184,10 @@ $item->fieldAttr['placeholder'] = '';
 // Setup conf for a category selection
 $formSetup->newItem('INTRACOMMREPORT_CATEG_FRAISDEPORT')->setAsCategory('product');
 
+// Include sales to private customers (no VAT number) in expeditions, as regime 29 (EMEBI only)
+$item = $formSetup->newItem('DEBWEB_INCLUDE_B2C')->setAsYesNo();
+$item->helpText = $langs->transnoentities('DEBWEB_INCLUDE_B2C_Help');
+
 // Setup conf DEBWEB_MYPARAM10
 //$item = $formSetup->newItem('DEBWEB_MYPARAM10');
 //$item->setAsColor();

@@ -1019,14 +1019,13 @@ class DebWeb extends CommonObject
 					$objectline->customcode = $res->customcode;
 					$objectline->code = $res->code;
 					$objectline->product_code = $res->product_code;
-					$objectline->weight = round($res->weight * $res->qty);
+					$objectline->weight = IntracommReport::getNetMassKg($res);
 					$objectline->qty = $res->qty;
 					$objectline->amount = abs($res->total_ht);
+					$objectline->procedure_code = IntracommReport::getProcedureCode($this->type_declaration, $res);
 					if ($this->type_declaration == 'introduction') {
-						$objectline->procedure_code = ($res->total_ht >= 0 ? '11' : '15');
 						$objectline->region_code = substr(getDolGlobalString('INTRACOMMREPORT_RECEIVE_REGION_CODE'), 0, 2);
 					} else {
-						$objectline->procedure_code = ($res->total_ht >= 0 ? '21' : '25');
 						$objectline->region_code = substr(getDolGlobalString('INTRACOMMREPORT_SHIP_REGION_CODE'), 0, 2);
 					}
 					$objectline->fk_soc = $res->id_client;
